@@ -98,42 +98,38 @@ uint8_t HAND_ID = DEFAULT_HAND_ID;   // loaded from flash at startup
 #define EVENT_MIN_MS       40       // ignore blips shorter than this
 
 // ================= STATE RANGES (degrees) =================
-// There are no gaps: every angle counts as one of the 4 states. Roll wraps around
-// (+180 is the same as -180). To tune a state, just change its numbers.
+// The measured pitch + roll of each state. Your fist counts as whichever state it is
+// CLOSEST to, measured as the real angle between the two fist directions. So each state's
+// "range" is every angle that's closer to it than to any other state: no gaps, no overlaps.
+// To tune a state, put in its new measured numbers.
 //
-// LEFT hand: pitch picks punch or block, THEN roll picks which one. Each threshold is
-// halfway across the gap between the ranges, and is worked out from the numbers below:
-//   pitch below 43.5 = punch:   roll 1.5 to 180 or -180 to -171 = HIGH PUNCH
-//                               roll -171 to 1.5                = STRAIGHT PUNCH
-//   pitch 43.5 or more = block: roll -50 to 157.5               = LOW BLOCK
-//                               roll 157.5 to 180 or -180 to -50 = HIGH BLOCK
-// Keep both punch pitch ranges below both block pitch ranges. Don't let the two
-// punches overlap in roll, or the two blocks (if they do, the first listed wins).
-//
-// RIGHT hand: the NEAREST range wins, with pitch and roll counting equally. Don't let
-// two states overlap in BOTH pitch and roll (if they do, the first listed wins).
-// "was X" = only one number was measured, so a range was made around it.
+// This works at any angle, including near pitch ±90 (fist straight up or down), where roll
+// jumps around a lot when you tilt a little. Two states closer than about 20 degrees can
+// still get mixed up. The closest LEFT pair is the two punches, about 30 degrees apart.
+// If two states do get mixed up, hold the fist differently for one of them and measure it again.
+// (POSE_HYSTERESIS below stops the state flickering when you're right between two.)
 struct StateRange {
   const char *name;
-  float pitchMin, pitchMax;   // angle
-  float rollMin,  rollMax;    // grip
+  float pitch;   // angle: fist up (+) / down (-)
+  float roll;    // grip: 0 = thumb on top, ±90 = palm up / down
 };
 
 #define NUM_STATES 4
 static const StateRange STATE_RANGES[2][NUM_STATES] = {
-  { // LEFT hand (0)     pitch (angle)    roll (grip)
-    { "STRAIGHT PUNCH",  -10,    5,       -92,  -87 },
-    { "HIGH PUNCH",       12,   22,        90,  110 },   // roll was 100
-    { "LOW BLOCK",        65,   73,         0,   75 },   // pitch was 70
-    { "HIGH BLOCK",       74,   82,      -120, -100 },   // pitch was 77
+  { // LEFT hand (0)     pitch   roll     (measured 2026-12-03, held still)
+    { "STRAIGHT PUNCH",   75,     -6 },
+    { "HIGH PUNCH",       59,    -82 },
+    { "LOW BLOCK",        -1,     -2 },
+    { "HIGH BLOCK",        4,    -84 },
   },
-  { // RIGHT hand (1)    pitch (angle)    roll (grip)
-    { "STRAIGHT PUNCH",   30,   50,      -165, -139 },   // pitch was 40, roll was -152
-    { "HIGH PUNCH",       65,   85,       164,  184 },   // pitch was 75, roll was 173.7 (184 wraps around to -176)
-    { "LOW BLOCK",       -15,    5,        80,  100 },   // pitch was -5, roll was 90
-    { "HIGH BLOCK",       20,   40,        80,  100 },   // pitch was 30, roll was 90
+  { // RIGHT hand (1)    pitch   roll     (measured 2026-12-03, held still)
+    { "STRAIGHT PUNCH",   28,   -139 },
+    { "HIGH PUNCH",       45,   -175 },
+    { "LOW BLOCK",        27,     15 },
+    { "HIGH BLOCK",       18,    130 },
   },
 };
+#define POSE_HYSTERESIS 4.0f   // degrees. Stay in the current state until another is this much closer
 // ==========================================================
 
 // ================= POSE RECORDING SETTINGS =================
@@ -563,18 +559,6 @@ static void updateSpeed(const float acc[3], const float w[3], float dt) {
 // ============================================================
 //                       Move detector
 // ============================================================
-// How many degrees v is outside min..max (0 if inside)
-static float outsideRange(float v, float lo, float hi) {
-  return v < lo ? lo - v : v > hi ? v - hi : 0;
-}
-
-// Same, but for roll, which wraps around at +/-180
-static float outsideRollRange(float r, float lo, float hi) {
-  float fromCenter = fabsf(wrap180(r - (lo + hi) / 2));
-  float halfWidth = (hi - lo) / 2;
-  return fromCenter > halfWidth ? fromCenter - halfWidth : 0;
-}
-
 // ---- Recorded poses (this hand only) ----
 // Each pose is saved as the direction of "up" in the fist frame. Comparing directions
 // works at any angle. Comparing roll doesn't: near pitch 90, a tiny tilt changes it a lot.
@@ -604,40 +588,26 @@ static float angleBetween(const float a[3], const float b[3]) {
   return acosf(constrain(dot3(a, b), -1.0f, 1.0f)) * RAD_TO_DEG;
 }
 
-// Turns any pitch (angle) + roll (grip) into one of the 4 states. hand: 0 left, 1 right
-// Returns its row in STATE_RANGES. If USE_RECORDED_POSES is 1, uses the recorded poses
-// when this board has all 4 for its own hand. It doesn't have the other board's recordings, so the live table's POSE
-// for the other hand always uses STATE_RANGES (its MOVE is still right).
+// Degrees between the fist (pitch p, roll r) and state i. hand: 0 left, 1 right
+// If USE_RECORDED_POSES is 1, uses the recorded poses when this board has all 4 for its
+// own hand. It doesn't have the other board's recordings, so the live table's POSE for the
+// other hand always uses STATE_RANGES (its MOVE is still right).
+static float angleToState(uint8_t hand, float p, float r, int i) {
+  float d[3], s[3];
+  anglesToDir(p, r, d);
+  if (hand == HAND_ID && usingRecordedPoses()) memcpy(s, poses.dir[i], sizeof(s));
+  else anglesToDir(STATE_RANGES[hand][i].pitch, STATE_RANGES[hand][i].roll, s);
+  return angleBetween(d, s);
+}
+
+// Turns any pitch (angle) + roll (grip) into the closest of the 4 states.
+// Returns its row in STATE_RANGES.
 static int stateIndex(uint8_t hand, float p, float r) {
-  if (hand == HAND_ID && usingRecordedPoses()) {
-    float d[3];
-    anglesToDir(p, r, d);
-    int closest = 0;
-    for (int i = 1; i < NUM_STATES; i++)
-      if (dot3(d, poses.dir[i]) > dot3(d, poses.dir[closest])) closest = i;
-    return closest;
-  }
-
-  const StateRange *s4 = STATE_RANGES[hand];
-  if (hand == 0) {
-    // LEFT: pitch picks punch (rows 0-1) or block (rows 2-3), then roll picks which one
-    float punchTop    = max(s4[0].pitchMax, s4[1].pitchMax);
-    float blockBottom = min(s4[2].pitchMin, s4[3].pitchMin);
-    int first = p < (punchTop + blockBottom) / 2 ? 0 : 2;
-    float d1 = outsideRollRange(r, s4[first].rollMin,     s4[first].rollMax);
-    float d2 = outsideRollRange(r, s4[first + 1].rollMin, s4[first + 1].rollMax);
-    return d1 <= d2 ? first : first + 1;
-  }
-
-  // RIGHT: nearest range
   int best = 0;
-  float bestDist = 1e9f;
+  float bestAngle = 1e9f;
   for (int i = 0; i < NUM_STATES; i++) {
-    const StateRange &s = s4[i];
-    float dp = outsideRange(p, s.pitchMin, s.pitchMax);
-    float dr = outsideRollRange(r, s.rollMin, s.rollMax);
-    float dist = dp * dp + dr * dr;   // squared is fine for comparing
-    if (dist < bestDist) { bestDist = dist; best = i; }
+    float a = angleToState(hand, p, r, i);
+    if (a < bestAngle) { bestAngle = a; best = i; }
   }
   return best;
 }
@@ -685,6 +655,11 @@ static void countMove(int state, float speed) {
 static void updateMoves(const float w[3], float dt) {
   uint32_t now = millis();
   int newPose = stateIndex(HAND_ID, pitch, roll);
+  // Right between two states, a little wobble would flip back and forth between them, and a
+  // punch only counts once the state holds still. So only switch if the new one is clearly closer.
+  if (pose >= 0 && newPose != pose &&
+      angleToState(HAND_ID, pitch, roll, pose) - angleToState(HAND_ID, pitch, roll, newPose) < POSE_HYSTERESIS)
+    newPose = pose;
   if (newPose != pose) {
     enteredPose = pose >= 0;   // the pose you start in doesn't count as a move
     pose = newPose;
