@@ -59,7 +59,7 @@ Robot:
   |                   |
   |           GPIO 13 ├───────────────────► [ L-Shoulder ]   (Orange/Yellow)
   |                   |
-  |           GPIO 12 ├───────────────────► [ L-Elbow ]      (Orange/Yellow)
+  |           GPIO 25 ├───────────────────► [ L-Elbow ]      (Orange/Yellow)
   |                   |
   |           GPIO 14 ├───────────────────► [ R-Shoulder ]   (Orange/Yellow)
   |                   |
@@ -69,7 +69,13 @@ Robot:
   +-------------------+
 ```
 
-Could add: 2x 1000µF Electrolytic Capacitors (10V or 16V rated)
+Note: L-Elbow is on GPIO 25, not GPIO 12. GPIO 12 is a boot pin: if it's held HIGH at power-on, the ESP32 won't boot. The pins here must match `arms[]` in robot_receiver.ino.
+
+Supply: 5V, 3A or more (4 servos can all move at once, e.g. at power-on).
+
+When USB is plugged in for the Serial Monitor: disconnect the rail's +5V from the ESP32's VIN (keep GND connected), so the board isn't powered from two sources at once.
+
+Required: 2x 1000µF Electrolytic Capacitors (10V or 16V rated)
 
 Where it goes: Plugged directly across the +5V and GND rails on each robot (watch polarity: striped leg to GND).
 Why: When two MG90S servos suddenly stall against a block or punch impact, they draw a sharp current spike (~1.5A–2A combined). Without a capacitor acting as a tiny local battery, that spike can cause the ESP32 to brown out and reboot mid-match.

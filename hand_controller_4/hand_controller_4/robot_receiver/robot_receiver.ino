@@ -21,13 +21,16 @@
  * The two controllers must be set to DIFFERENT hands (type s in a controller's
  * Serial Monitor to switch it).
  *
- * ALL SERVO PINS AND ANGLES BELOW ARE PLACEHOLDERS. Change them to match your robot.
+ * Servo pins match Wiring Diagram.md. ALL ANGLES BELOW ARE PLACEHOLDERS: tune them on the robot.
  *
  * Wiring (each servo):
  *   signal -> the GPIO in ARMS below
- *   power  -> a SEPARATE 5-6 V supply (NOT the ESP32's 3V3/5V pin: servos pull
- *             enough current to reset the board)
- *   ground -> that supply's GND AND an ESP32 GND (the grounds must be connected)
+ *   power  -> the 5 V rail, straight from the supply (NOT from an ESP32 pin: servos pull
+ *             enough current to reset the board). Supply: 5 V, 3 A or more, with
+ *             1000 uF capacitors across the rail.
+ *   ground -> the GND rail, shared with the ESP32 (the grounds must be connected)
+ * When USB is plugged in for the Serial Monitor, disconnect the rail's +5 V from the
+ * ESP32's VIN (keep GND connected), so the board isn't powered from two sources.
  *
  * Serial commands to test the servos without controllers:
  *   1 2 3 4 = LEFT arm:  straight punch / high punch / low block / high block
@@ -68,7 +71,6 @@ enum Move : int8_t { STRAIGHT_PUNCH = 0, HIGH_PUNCH, LOW_BLOCK, HIGH_BLOCK, NUM_
 static const char *MOVE_NAMES[NUM_MOVES] = {
   "STRAIGHT PUNCH", "HIGH PUNCH", "LOW BLOCK", "HIGH BLOCK"
 };
-static bool isPunch(int8_t move) { return move == STRAIGHT_PUNCH || move == HIGH_PUNCH; }
 
 // ================= ARM POSES (degrees, 0-180) — PLACEHOLDERS =================
 // Written for the LEFT arm. The RIGHT arm uses the same numbers; if its servos are
@@ -87,8 +89,8 @@ static const ArmPose MOVE_POSES[NUM_MOVES] = {
 };
 // =============================================================================
 
-// ================= SERVO PINS (ARMS) — PLACEHOLDERS =================
-// Good ESP32 output pins: 13, 14, 25, 26, 27, 32, 33.
+// ================= SERVO PINS (ARMS) — match Wiring Diagram.md =================
+// Good ESP32 output pins: 13, 14, 25, 27, 32, 33 (26 is the chest switch in the diagram).
 // Avoid 6-11 (flash), 34-39 (input only), and 0/2/12/15 (boot pins).
 struct ServoOut {
   uint8_t pin;
@@ -102,8 +104,9 @@ struct Arm {
   bool     punching;      // true while a punch is out
 };
 Arm arms[NUM_HANDS] = {
-  /* LEFT  */ { { 25, false, -1 }, { 26, false, -1 }, -1, 0, false },
-  /* RIGHT */ { { 32, true,  -1 }, { 33, true,  -1 }, -1, 0, false },
+  //            shoulder             elbow
+  /* LEFT  */ { { 13, false, -1 }, { 25, false, -1 }, -1, 0, false },
+  /* RIGHT */ { { 14, true,  -1 }, { 27, true,  -1 }, -1, 0, false },
 };
 // ====================================================================
 
@@ -138,6 +141,10 @@ struct HandLink {
   volatile uint32_t extraRxMs;   // the second board's last packet
 };
 HandLink links[NUM_HANDS] = {};
+
+// Keep every function below the structs above: the Arduino IDE adds declarations for all
+// functions just before the first one, and they need these types to exist already.
+static bool isPunch(int8_t move) { return move == STRAIGHT_PUNCH || move == HIGH_PUNCH; }
 
 // ============================================================
 //                          Servos
