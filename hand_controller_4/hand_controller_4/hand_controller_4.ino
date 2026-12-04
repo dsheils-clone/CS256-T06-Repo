@@ -55,6 +55,9 @@
  *   e = state changes + motion events, no table
  *   z = zero yaw          c = recalibrate grip on THIS hand          h = help
  *   s = switch this board LEFT/RIGHT (saved)          r = raw sensor test
+ *   a = accelerometer correction for a bad sensor (saved on this board only):
+ *       a = show it, a clear = remove it, a ox oy oz gx gy gz = set it (offset in g, gain)
+ *       Each axis becomes (reading - offset) / gain. Redo the grip calibration (c) after.
  *   1 2 3 4 = record YOUR pose for this hand (saved), after a short countdown:
  *             1 = straight punch   2 = high punch   3 = low block   4 = high block
  *   p = show recorded poses       x = erase this hand's recorded poses
@@ -105,8 +108,8 @@ uint8_t HAND_ID = DEFAULT_HAND_ID;   // loaded from flash at startup
 //
 // This works at any angle, including near pitch ±90 (fist straight up or down), where roll
 // jumps around a lot when you tilt a little. Two states closer than about 20 degrees can
-// still get mixed up. The closest LEFT pair is the two punches, about 30 degrees apart.
-// If two states do get mixed up, hold the fist differently for one of them and measure it again.
+// still get mixed up: the two punches (on each hand) are only about 15 degrees apart, so if they do,
+// hold the fist differently for one of them and measure it again.
 // (POSE_HYSTERESIS below stops the state flickering when you're right between two.)
 struct StateRange {
   const char *name;
@@ -116,13 +119,13 @@ struct StateRange {
 
 #define NUM_STATES 4
 static const StateRange STATE_RANGES[2][NUM_STATES] = {
-  { // LEFT hand (0)     pitch   roll     (measured 2026-12-03, held still)
-    { "STRAIGHT PUNCH",   75,     -6 },
-    { "HIGH PUNCH",       59,    -82 },
+  { // LEFT hand (0)     pitch   roll     (2026-12-03: punches from where THROWN punches land)
+    { "STRAIGHT PUNCH",   88,    -50 },   // lands at pitch 77-89; roll is meaningless that close to 90
+    { "HIGH PUNCH",       52,    -52 },   // lands at pitch 47-56, roll -35 to -69
     { "LOW BLOCK",        -1,     -2 },
-    { "HIGH BLOCK",        4,    -84 },
+    { "HIGH BLOCK",       -3,    -86 },
   },
-  { // RIGHT hand (1)    pitch   roll     (measured 2026-12-03, held still)
+  { // RIGHT hand (1)    pitch   roll     (2026-12-03, held still, on the right board's own calibration)
     { "STRAIGHT PUNCH",   28,   -139 },
     { "HIGH PUNCH",       45,   -175 },
     { "LOW BLOCK",        27,     15 },
@@ -210,6 +213,12 @@ float AX_L[3] = {0, 1, 0};   // left = thumb x forward
 Preferences prefs;
 
 float gyroBias[3] = {0, 0, 0};
+
+// Accelerometer correction for THIS board's sensor (saved in flash, set with the 'a' command).
+// Some MPU-6050s read the wrong amount of gravity on an axis. Each axis is corrected as
+// (reading - offset) / gain. Default = no correction.
+float accOff[3]  = {0, 0, 0};   // g
+float accGain[3] = {1, 1, 1};
 float pitch = 0, roll = 0, yaw = 0, yawOffset = 0;
 float ax, ay, az, gx, gy, gz, linAccel;       // fist frame
 uint32_t seqNo = 0;
@@ -315,7 +324,7 @@ static bool mpuRead(float a[3], float g[3]) {
   zeroRun = 0;
   readOks++;
   for (int i = 0; i < 3; i++) {
-    a[i] = r[i] / ACC_LSB_PER_G;
+    a[i] = (r[i] / ACC_LSB_PER_G - accOff[i]) / accGain[i];
     g[i] = r[i + 4] / GYR_LSB_PER_DPS - gyroBias[i];   // r[3] is temperature
   }
   return true;
@@ -500,6 +509,60 @@ static bool loadGripCalibration() {
   }
   prefs.end();
   return have;
+}
+
+// ============================================================
+//              Accelerometer correction (per board)
+// ============================================================
+// Saved as 6 floats: offset x y z (g), then gain x y z.
+static bool accelCalValid(const float c[6]) {
+  for (int i = 0; i < 3; i++)
+    if (!(fabsf(c[i]) < 0.6f && c[i + 3] > 0.7f && c[i + 3] < 1.4f)) return false;
+  return true;
+}
+
+static void printAccelCal() {
+  bool none = true;
+  for (int i = 0; i < 3; i++) if (accOff[i] != 0 || accGain[i] != 1) none = false;
+  if (none) { Serial.println("Accel correction: none"); return; }
+  Serial.printf("Accel correction: offset %+.3f %+.3f %+.3f g   gain %.3f %.3f %.3f\n",
+                accOff[0], accOff[1], accOff[2], accGain[0], accGain[1], accGain[2]);
+}
+
+static void loadAccelCal() {
+  float c[6];
+  prefs.begin("realsteel", true);
+  bool have = prefs.getBytesLength("acc") == sizeof(c) && prefs.getBytes("acc", c, sizeof(c)) == sizeof(c);
+  prefs.end();
+  if (!have) return;
+  if (!accelCalValid(c)) { Serial.println("Saved accel correction is CORRUPT — ignoring it."); return; }
+  for (int i = 0; i < 3; i++) { accOff[i] = c[i]; accGain[i] = c[i + 3]; }
+}
+
+// 'a' command. "a" = show, "a clear" = remove, "a ox oy oz gx gy gz" = set and save.
+static void seedAngles();
+static void setAccelCal(String args) {
+  args.trim();
+  if (args.length() == 0) { printAccelCal(); return; }
+  float c[6] = {0, 0, 0, 1, 1, 1};
+  if (args != "clear") {
+    const char *p = args.c_str();
+    for (int i = 0; i < 6; i++) {
+      char *end;
+      c[i] = strtof(p, &end);
+      if (end == p) { Serial.println("Usage: a   |   a clear   |   a ox oy oz gx gy gz"); return; }
+      p = end;
+    }
+    if (!accelCalValid(c)) { Serial.println("Those numbers are out of range — not saved."); return; }
+  }
+  for (int i = 0; i < 3; i++) { accOff[i] = c[i]; accGain[i] = c[i + 3]; }
+  prefs.begin("realsteel", false);
+  prefs.putBytes("acc", c, sizeof(c));
+  prefs.end();
+  Serial.print("SAVED. ");
+  printAccelCal();
+  Serial.println("Angles change with this, so redo the grip calibration (c) and re-check the STATE RANGES.");
+  seedAngles();
 }
 
 // ============================================================
@@ -977,6 +1040,7 @@ static void printHelp() {
   Serial.println();
   Serial.println("Commands: m = state changes only   t = live table   e = motion events   z = zero yaw");
   Serial.println("          c = recalibrate grip (this hand)   r = raw sensor test   h = help");
+  Serial.println("          a = accel correction: a (show)  a clear  a ox oy oz gx gy gz (set, saved)");
   Serial.printf ("          s = switch this board LEFT/RIGHT (now: %s)\n", HAND_ID == 0 ? "LEFT" : "RIGHT");
   Serial.println("          1 2 3 4 = record straight punch / high punch / low block / high block");
   Serial.println("          p = show recorded poses   x = erase this hand's recorded poses");
@@ -1054,6 +1118,7 @@ static void handleSerial() {
       case 'z': yawOffset = yaw;    Serial.println("[yaw zeroed on this hand]"); break;
       case 'c': runGripCalibration(); seedAngles(); break;
       case 'r': printRaw(); break;
+      case 'a': setAccelCal(Serial.readStringUntil('\n')); break;
       case '1': case '2': case '3': case '4': startRecording(c - '1'); break;
       case 'p': printPoses(); break;
       case 'x':
@@ -1168,6 +1233,8 @@ void setup() {
     while (true) { digitalWrite(LED_PIN, !digitalRead(LED_PIN)); delay(100); }   // rapid blink = sensor error
   }
 
+  loadAccelCal();
+  printAccelCal();
   calibrateGyroBias();
   if (!loadGripCalibration()) {
     Serial.println("No saved grip calibration — starting it now.");
