@@ -11,8 +11,9 @@
  * The arms move smoothly (a few degrees at a time) instead of jumping, which keeps the
  * current spikes down. At power-on the servos go to GUARD one at a time.
  *
- * Pins, angles and "reversed" are the same as robot_receiver.ino: if you change them
- * here after testing, copy them over there too.
+ * Pins match Wiring Diagram.md and robot_receiver/config.h (13 / 14 / 25 / 26). The ANGLES here
+ * are old placeholders, NOT the Dec 3 calibration (that lives in robot_receiver/config.h, which
+ * uses trims and the forbidden-zone clamp): run it with the arms clear, or use robot_receiver.ino.
  *
  * Serial Monitor (115200 baud) prints each step. Type p to pause / resume
  * (the arms hold where they are while paused).
@@ -49,7 +50,7 @@ static const ArmPose GUARD_POSE   = { 90,  45 };   // back (resting fighting sta
 static const ArmPose FORWARD_POSE = { 90, 170 };   // forward (STRAIGHT PUNCH)
 // ================================================================================
 
-// ============== SERVO PINS — same as robot_receiver.ino / Wiring Diagram.md ==============
+// ============== SERVO PINS — same as robot_receiver/config.h / Wiring Diagram.md ==============
 struct ServoOut {
   uint8_t pin;
   bool    reversed;   // true = 180 becomes 0 (for a servo mounted the other way round)
@@ -62,8 +63,8 @@ struct Arm {
 };
 Arm arms[2] = {
   //                      shoulder              elbow
-  /* LEFT  */ { "LEFT",  { 13, false, 0, -1 }, { 25, false, 1, -1 } },
-  /* RIGHT */ { "RIGHT", { 14, true,  2, -1 }, { 27, true,  3, -1 } },
+  /* LEFT  */ { "LEFT",  { 13, false, 0, -1 }, { 14, false, 1, -1 } },
+  /* RIGHT */ { "RIGHT", { 25, true,  2, -1 }, { 26, true,  3, -1 } },
 };
 // =========================================================================================
 

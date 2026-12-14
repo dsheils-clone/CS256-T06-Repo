@@ -10,8 +10,8 @@
  *   signal received: LEFT HIGH PUNCH
  *   signal received: RIGHT LOW BLOCK
  *
- *   STRAIGHT PUNCH / HIGH PUNCH -> arm shoots out, holds PUNCH_HOLD_MS, returns to GUARD
- *   LOW BLOCK / HIGH BLOCK      -> arm moves to the block and stays until the next move
+ *   STRAIGHT PUNCH / HIGH PUNCH -> arm punches, holds PUNCH_HOLD_MS, returns to GUARD
+ *   LOW BLOCK / HIGH BLOCK      -> arm moves to the pose and stays until the next move
  *
  * The LEFT controller drives the robot's LEFT arm, RIGHT drives RIGHT.
  * If a controller disconnects, its arm goes back to GUARD.
@@ -21,10 +21,23 @@
  * The two controllers must be set to DIFFERENT hands (type s in a controller's
  * Serial Monitor to switch it).
  *
- * Servo pins match Wiring Diagram.md. ALL ANGLES BELOW ARE PLACEHOLDERS: tune them on the robot.
+ * Servo pins, offsets (centre / direction / trim) and poses are the Dec 3 calibration from
+ * FIRMWARE/robot/config.h, copied into config.h in this folder. motion.h (also copied from
+ * FIRMWARE/robot) plays every move as a smooth, interpolated path and clamps every command to the
+ * joint limits and the forbidden zone (forearm into its own plate), so a punch from any pose is safe.
+ *
+ * How the 4 controller moves map onto the calibrated moves:
+ *   STRAIGHT PUNCH -> low punch path   (ends shoulder 72, elbow 10)
+ *   HIGH PUNCH     -> high punch path  (ends shoulder 112, elbow 0; from a block it draws back first)
+ *   LOW BLOCK      -> guard            (shoulder -30, elbow 128: forearms level at waist height)
+ *   HIGH BLOCK     -> block            (shoulder 118, elbow 62: forearm straight up)
+ * A punch holds PUNCH_HOLD_MS at full extension, then pulls back to GUARD.
+ *
+ * PINS (match Wiring Diagram.md): L shoulder 13, L elbow 14, R shoulder 25, R elbow 26.
+ * They are set in JOINTS[] in config.h.
  *
  * Wiring (each servo):
- *   signal -> the GPIO in ARMS below
+ *   signal -> the GPIO in JOINTS[] in config.h
  *   power  -> the 5 V rail, straight from the supply (NOT from an ESP32 pin: servos pull
  *             enough current to reset the board). Supply: 5 V, 3 A or more, with
  *             1000 uF capacitors across the rail.
@@ -46,19 +59,20 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 
+#include "config.h"   // servo calibration + poses (from FIRMWARE/robot/config.h)
+#include "motion.h"   // interpolated, clamped arm moves (from FIRMWARE/robot/motion.h)
+
 // ============== ROBOT SETTINGS ==============
 #define PLAYER_ID      1      // must match the controllers
 #define WIFI_CHANNEL   1      // must match the controllers
 #define MAX_MOVE_AGE_MS 500   // ignore moves older than this (e.g. after losing signal)
 #define LOST_MS        1000   // a controller counts as disconnected after this long silent
 #define WARN_PERIOD_MS 5000   // how often to repeat the "same hand" warning
-#define PUNCH_HOLD_MS  300    // how long a punch stays out before the arm pulls back to GUARD
+// Punch hold time, speeds and poses are in config.h
 // ============================================
 
 // ============== SERVO SETTINGS ==============
 #define SERVO_HZ       50     // standard hobby servo refresh rate
-#define SERVO_MIN_US   500    // pulse width at 0 degrees   (check your servo's datasheet;
-#define SERVO_MAX_US   2500   // pulse width at 180 degrees  many use 1000-2000)
 #define PWM_BITS       14     // 14 works on every ESP32 type (S2/S3/C3 max out at 14)
 // ============================================
 
@@ -72,43 +86,9 @@ static const char *MOVE_NAMES[NUM_MOVES] = {
   "STRAIGHT PUNCH", "HIGH PUNCH", "LOW BLOCK", "HIGH BLOCK"
 };
 
-// ================= ARM POSES (degrees, 0-180) — PLACEHOLDERS =================
-// Written for the LEFT arm. The RIGHT arm uses the same numbers; if its servos are
-// mounted mirrored, set reversed = true for them in ARMS below instead of
-// changing these.
-struct ArmPose {
-  uint8_t shoulder;   // arm up/down
-  uint8_t elbow;      // bent/straight
-};
-static const ArmPose GUARD_POSE = { 90, 45 };          // resting fighting stance
-static const ArmPose MOVE_POSES[NUM_MOVES] = {
-  /* STRAIGHT PUNCH */ {  90, 170 },
-  /* HIGH PUNCH     */ { 135, 170 },
-  /* LOW BLOCK      */ {  60,  30 },
-  /* HIGH BLOCK     */ { 150,  30 },
-};
-// =============================================================================
-
-// ================= SERVO PINS (ARMS) — match Wiring Diagram.md =================
-// Good ESP32 output pins: 13, 14, 25, 27, 32, 33 (26 is the chest switch in the diagram).
-// Avoid 6-11 (flash), 34-39 (input only), and 0/2/12/15 (boot pins).
-struct ServoOut {
-  uint8_t pin;
-  bool    reversed;   // true = 180 becomes 0 (for a servo mounted the other way round)
-  int     lastAngle;  // -1 = never written
-};
-struct Arm {
-  ServoOut shoulder, elbow;
-  int8_t   move;          // what the arm is doing now, -1 = GUARD
-  uint32_t returnAtMs;    // when a punch pulls back to GUARD
-  bool     punching;      // true while a punch is out
-};
-Arm arms[NUM_HANDS] = {
-  //            shoulder             elbow
-  /* LEFT  */ { { 13, false, -1 }, { 25, false, -1 }, -1, 0, false },
-  /* RIGHT */ { { 14, true,  -1 }, { 27, true,  -1 }, -1, 0, false },
-};
-// ====================================================================
+// One arm per hand (motion.h). Index = Hand.
+Arm arms[NUM_HANDS];
+int lastUs[NUM_JOINTS] = { -1, -1, -1, -1 };   // last pulse sent to each joint, -1 = never
 
 // Must be identical to MovePacket in the controller
 #define MOVE_PKT_MAGIC 0xA6
@@ -144,49 +124,35 @@ HandLink links[NUM_HANDS] = {};
 
 // Keep every function below the structs above: the Arduino IDE adds declarations for all
 // functions just before the first one, and they need these types to exist already.
-static bool isPunch(int8_t move) { return move == STRAIGHT_PUNCH || move == HIGH_PUNCH; }
 
 // ============================================================
 //                          Servos
 // ============================================================
-// LEDC channels (only used on core 2.x): LEFT shoulder 0, LEFT elbow 1, RIGHT shoulder 2, RIGHT elbow 3
-static uint8_t shoulderChannel(uint8_t hand) { return hand * 2; }
-static uint8_t elbowChannel(uint8_t hand)    { return hand * 2 + 1; }
-
-static void servoAttach(ServoOut &s, uint8_t channel) {
+// LEDC channel j for joint j (only used on core 2.x): L shoulder 0, L elbow 1, R shoulder 2, R elbow 3
+static void servoAttach(uint8_t j) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  (void)channel;                              // core 3.x picks the channel itself
-  ledcAttach(s.pin, SERVO_HZ, PWM_BITS);
+  ledcAttach(JOINTS[j].pin, SERVO_HZ, PWM_BITS);   // core 3.x picks the channel itself
 #else
-  ledcSetup(channel, SERVO_HZ, PWM_BITS);
-  ledcAttachPin(s.pin, channel);
+  ledcSetup(j, SERVO_HZ, PWM_BITS);
+  ledcAttachPin(JOINTS[j].pin, j);
 #endif
 }
 
-static void servoWrite(ServoOut &s, uint8_t channel, int angle) {
-  angle = constrain(angle, 0, 180);
-  if (angle == s.lastAngle) return;
-  s.lastAngle = angle;
-  if (s.reversed) angle = 180 - angle;
-  uint32_t us = map(angle, 0, 180, SERVO_MIN_US, SERVO_MAX_US);
-  uint32_t duty = us * ((1UL << PWM_BITS) - 1) / (1000000UL / SERVO_HZ);
+// Sends one pulse width (microseconds) to joint j. motion.h has already applied the
+// calibration and clamped it to PULSE_MIN_US..PULSE_MAX_US.
+static void writeServo(uint8_t j, int us) {
+  if (us == lastUs[j]) return;
+  lastUs[j] = us;
+  uint32_t duty = (uint32_t)us * ((1UL << PWM_BITS) - 1) / (1000000UL / SERVO_HZ);
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  (void)channel;
-  ledcWrite(s.pin, duty);
+  ledcWrite(JOINTS[j].pin, duty);
 #else
-  ledcWrite(channel, duty);
+  ledcWrite(j, duty);
 #endif
-}
-
-static void setArmPose(uint8_t hand, const ArmPose &p) {
-  servoWrite(arms[hand].shoulder, shoulderChannel(hand), p.shoulder);
-  servoWrite(arms[hand].elbow,    elbowChannel(hand),    p.elbow);
 }
 
 static void armToGuard(uint8_t hand) {
-  arms[hand].move = -1;
-  arms[hand].punching = false;
-  setArmPose(hand, GUARD_POSE);
+  arms[hand].setHold(HOLD_GUARD, millis());
 }
 
 // ============================================================
@@ -241,20 +207,39 @@ static void onRecv(const uint8_t *mac, const uint8_t *data, int len) { handlePac
 // Called once for every move (from a controller or a serial test command).
 // hand is LEFT_HAND or RIGHT_HAND, move is STRAIGHT_PUNCH, HIGH_PUNCH, etc.
 static void onMove(uint8_t hand, int8_t move) {
-  Serial.printf("signal received: %s %s\n", HAND_NAMES[hand], MOVE_NAMES[move]);
   Arm &arm = arms[hand];
-  arm.move = move;
-  setArmPose(hand, MOVE_POSES[move]);
-  // Punches pull back on their own; blocks stay up until the next move
-  arm.punching = isPunch(move);
-  arm.returnAtMs = millis() + PUNCH_HOLD_MS;
+  uint32_t now = millis();
+  bool ignored = false;
+  switch (move) {
+    case STRAIGHT_PUNCH:
+    case HIGH_PUNCH:
+      // A punch can't start while this arm's last punch is still out. Once it's out, the arm
+      // pulls back to GUARD after PUNCH_HOLD_MS (not back into a block).
+      if (arm.punch(move == HIGH_PUNCH ? PUNCH_HIGH : PUNCH_LOW, now)) arm.hold = HOLD_GUARD;
+      else ignored = true;
+      break;
+    case LOW_BLOCK:  arm.setHold(HOLD_GUARD, now); break;   // blocks stay until the next move
+    case HIGH_BLOCK: arm.setHold(HOLD_BLOCK, now); break;
+  }
+  Serial.printf("signal received: %s %s%s\n", HAND_NAMES[hand], MOVE_NAMES[move],
+                ignored ? " (ignored: that arm's punch is still out)" : "");
 }
 
-// Pull punches back to GUARD once they've been out for PUNCH_HOLD_MS
+// Advances both arms' moves and drives the servos, every SERVO_UPDATE_MS
 static void updateArms() {
+  static uint32_t lastUpdateMs = 0;
   uint32_t now = millis();
-  for (int h = 0; h < NUM_HANDS; h++)
-    if (arms[h].punching && (int32_t)(now - arms[h].returnAtMs) >= 0) armToGuard(h);
+  if (now - lastUpdateMs < SERVO_UPDATE_MS) return;
+  lastUpdateMs = now;
+  for (int h = 0; h < NUM_HANDS; h++) arms[h].update(now, writeServo);
+  for (int h = 0; h < NUM_HANDS; h++) {
+    static uint32_t reportedClamps[NUM_HANDS] = {};
+    if (arms[h].clampCount != reportedClamps[h]) {   // should never happen for the planned moves
+      reportedClamps[h] = arms[h].clampCount;
+      Serial.printf("!! %s arm: a command was clamped to the safe range (%lu times so far)\n",
+                    HAND_NAMES[h], (unsigned long)arms[h].clampCount);
+    }
+  }
 }
 
 // Print when a controller connects or disconnects, or if two are set to the same hand.
@@ -303,11 +288,10 @@ void setup() {
   delay(300);
   Serial.println("\n[Real Steel] robot receiver (both hands)");
 
-  for (int h = 0; h < NUM_HANDS; h++) {
-    servoAttach(arms[h].shoulder, shoulderChannel(h));
-    servoAttach(arms[h].elbow,    elbowChannel(h));
-    armToGuard(h);
-  }
+  arms[LEFT_HAND].begin("LEFT", J_LS, J_LE);
+  arms[RIGHT_HAND].begin("RIGHT", J_RS, J_RE);
+  for (uint8_t j = 0; j < NUM_JOINTS; j++) servoAttach(j);
+  for (int h = 0; h < NUM_HANDS; h++) arms[h].update(millis(), writeServo);   // straight to GUARD
 
   moveQueue = xQueueCreate(16, sizeof(MoveSignal));
   if (moveQueue == NULL) {
