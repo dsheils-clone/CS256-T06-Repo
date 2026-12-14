@@ -59,17 +59,17 @@ Robot:
   |                   |
   |           GPIO 13 ├───────────────────► [ L-Shoulder ]   (Orange/Yellow)
   |                   |
-  |           GPIO 25 ├───────────────────► [ L-Elbow ]      (Orange/Yellow)
+  |           GPIO 14 ├───────────────────► [ L-Elbow ]      (Orange/Yellow)
   |                   |
-  |           GPIO 14 ├───────────────────► [ R-Shoulder ]   (Orange/Yellow)
+  |           GPIO 25 ├───────────────────► [ R-Shoulder ]   (Orange/Yellow)
   |                   |
-  |           GPIO 27 ├───────────────────► [ R-Elbow ]      (Orange/Yellow)
+  |           GPIO 26 ├───────────────────► [ R-Elbow ]      (Orange/Yellow)
   |                   |
-  |           GPIO 26 ├───────────────────► [ Chest Switch ] (NO Pin)
+  |           GPIO 32 ├───────────────────► [ Chest Switch ] (NO Pin)
   +-------------------+
 ```
 
-Note: L-Elbow is on GPIO 25, not GPIO 12. GPIO 12 is a boot pin: if it's held HIGH at power-on, the ESP32 won't boot. The pins here must match `arms[]` in robot_receiver.ino.
+Note: these servo pins (13 / 14 / 25 / 26) are the ones the robot is actually wired to and was calibrated on (Dec 3). Avoid GPIO 12: it's a boot pin, and if it's held HIGH at power-on the ESP32 won't boot. The pins here must match `JOINTS[]` in `FIRMWARE/robot/config.h` and `hand_controller_4/hand_controller_4/robot_receiver/config.h`, and `PIN_HIT` (32) in `FIRMWARE/robot/config.h`.
 
 Supply: 5V, 3A or more (4 servos can all move at once, e.g. at power-on).
 
