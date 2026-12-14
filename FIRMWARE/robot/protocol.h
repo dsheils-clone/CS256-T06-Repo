@@ -1,5 +1,5 @@
 // protocol.h - the radio packet shared by the robot and the controllers.
-// KEEP THIS FILE IDENTICAL in robot/ and controller/ (Arduino IDE can't share one file between sketches).
+// Only used by robot.ino. hand_controller_4 uses its own packet (MovePacket).
 #pragma once
 #include <stdint.h>
 

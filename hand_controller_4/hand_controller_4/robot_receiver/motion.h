@@ -1,5 +1,5 @@
 // motion.h - arm motion: poses -> pulses, safety clamps, and the per-arm move player.
-// Plain C++ (no Arduino calls) so it can be tested on a PC. robot.ino passes in the function that drives a servo.
+// Plain C++ (no Arduino calls). The sketch passes in the function that drives a servo.
 #pragma once
 #include <math.h>
 #include <stdint.h>

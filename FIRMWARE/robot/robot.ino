@@ -7,7 +7,8 @@
 //  - hit switch on the chest plate: counts the hit, both arms flinch, commands ignored for FLINCH_LOCKOUT_MS
 //  - Serial Monitor console (115200, "Newline") for calibration and testing without controllers - type "help"
 //
-// Bring-up order and what to fill in: see README.md.
+// Calibration: type "help" in the Serial Monitor. "config" prints JOINTS[]: paste it into config.h here
+// and into hand_controller_4/hand_controller_4/robot_receiver/config.h.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -89,7 +90,7 @@ void printMac() {
   uint8_t m[6];
   esp_wifi_get_mac(WIFI_IF_STA, m);
   Serial.printf("Robot MAC: %02X:%02X:%02X:%02X:%02X:%02X\n", m[0], m[1], m[2], m[3], m[4], m[5]);
-  Serial.printf("  for controller/config.h:  ROBOT_MAC[6] = { 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X };\n",
+  Serial.printf("  for the controller:  ROBOT_MAC[6] = { 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X };\n",
                 m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 

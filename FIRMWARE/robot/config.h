@@ -1,5 +1,4 @@
 // config.h - everything on the robot that gets measured or tuned. Values marked TODO are filled in after soldering.
-// Sources: FIRMWARE_NOTES.md and ROBOT_LAYOUT.md in the project.
 #pragma once
 #include <stdint.h>
 
@@ -35,7 +34,7 @@ enum { J_LS = 0, J_LE, J_RS, J_RE, NUM_JOINTS };
 
 // Angles: shoulder 0 = arm hanging, 90 = pointing forward. Elbow 0 = straight, + = forearm swings forward/up.
 // centerDeg: horns were meant to be fitted with the servo at 1500 us and the upper arm ~45 deg forward,
-// forearm bent ~65 deg (FIRMWARE_NOTES). Any error is taken up by trimUs.
+// forearm bent ~65 deg. Any error is taken up by trimUs.
 static JointCfg JOINTS[NUM_JOINTS] = {
   // name          pin  centre  dir  trim  min   max
   { "L_SHOULDER",  13,  45.0f,  -1,    0,  -30.0f, 118.0f },   // Dec 3: horns refitted at 1500 us; dir + trim checked at 90 deg
